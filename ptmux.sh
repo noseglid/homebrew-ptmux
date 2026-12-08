@@ -9,16 +9,20 @@ fi
 
 config_file="${XDG_CONFIG_HOME:-$HOME/.config}/ptmux/ptmux.conf"
 base_path=""
+alt_command=""
 
 if [[ -f "$config_file" ]]; then
-  while IFS= read -r line; do
-    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*($|#) ]] && continue
     key="${line%%=*}"
     val="${line#*=}"
-    key="$(echo "$key" | xargs)"
-    val="$(echo "$val" | xargs)"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
     case "$key" in
       base-path) base_path="${val/#\~/$HOME}" ;;
+      alt-command) alt_command="$val" ;;
     esac
   done < "$config_file"
 fi
@@ -63,20 +67,23 @@ if tmux has-session -t "=$session_name" 2>/dev/null; then
 fi
 
 # One visible window: left slot (nvim) + terminal on the right.
-# claude waits in a hidden "alt" window; toggle_key swaps it into the left slot,
-# so the terminal pane is never touched.
+# If alt-command is configured, it waits in a hidden "alt" window; toggle_key
+# swaps it into the left slot, so the terminal pane is never touched.
 toggle_key='a'
 
 editor_pane="$(tmux new-session -d -s "$session_name" -c "$project_path" -n dev -P -F '#{pane_id}')"
 tmux split-window -h -l 40% -t "$editor_pane" -c "$project_path"
 tmux send-keys -t "$editor_pane" 'nvim' Enter
 
-claude_pane="$(tmux new-window -d -t "$session_name" -c "$project_path" -n alt -P -F '#{pane_id}')"
-tmux send-keys -t "$claude_pane" 'claude' Enter
+if [[ -n "$alt_command" ]]; then
+  alt_pane="$(tmux new-window -d -t "$session_name" -c "$project_path" -n alt -P -F '#{pane_id}')"
+  tmux send-keys -t "$alt_pane" -l "$alt_command"
+  tmux send-keys -t "$alt_pane" Enter
 
-# Positional targets, so the binding keeps working after each swap
-pane_base="$(tmux show-options -gv pane-base-index 2>/dev/null || echo 0)"
-tmux bind-key "$toggle_key" swap-pane -s ":alt.$pane_base" -t ":dev.$pane_base"
+  # Positional targets, so the binding keeps working after each swap
+  pane_base="$(tmux show-options -gv pane-base-index 2>/dev/null || echo 0)"
+  tmux bind-key "$toggle_key" swap-pane -s ":alt.$pane_base" -t ":dev.$pane_base"
+fi
 
 tmux select-pane -t "$editor_pane"
 exec tmux attach-session -t "$session_name"
